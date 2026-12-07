@@ -1,42 +1,55 @@
 import (
 	"context"
 	"errors"
+	"time"
 )
 
-func batch(
+func batchWithTimeout(
 	ctx context.Context,
 	input <-chan int,
 	size int,
+	maxWait time.Duration,
 ) (<-chan []int, error) {
-	output := make(chan []int)
-	
 	if size <= 0 {
-		close(output)
-		return output, errors.New("size must be positive")
+		return nil, errors.New("size must be positive")
 	}
 
-	if err := ctx.Err(); err != nil {
-		close(output)
-		return output, ctx.Err()
+	if maxWait <= 0 {
+		return nil, errors.New("maxWait must be positive")
 	}
+	
+	output := make(chan []int)
 
 	go func() {
-		queue := []int{}
 		defer close(output)
+		
+		queue := []int{}
+		timer := time.NewTimer(maxWait)
+		timer.Stop()
+		defer timer.Stop()
 
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-timer.C:
+				emitBatch(ctx, output, queue)
+				queue = []int{}
+				timer.Stop()
 			case value, ok := <-input:
 				if !ok {
 					emitBatch(ctx, output, queue)
 					return
 				}
+				
 				queue = append(queue, value)
+				if len(queue) == 1 {
+					timer.Reset(maxWait)
+				}
 				if len(queue) == size {
 					emitBatch(ctx, output, queue)
 					queue = []int{}
+					timer.Stop()
 				}
 			}
 		}
