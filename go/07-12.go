@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -187,7 +188,6 @@ func (l *Limiter) Release() {
 	<-l.ch
 }
 
-
 func main() {
 	campaigns := []Campaign{{"b", 100}, {"a", 100}, {"c", 200}}
 	sortCampaigns(campaigns)
@@ -196,4 +196,82 @@ func main() {
 	fmt.Println(unique([]int{1,2,3,1,4,5,3}))
 	fmt.Println(lengthOfLongestSubstring("abcabcbb"))
 	fmt.Println(mergeIntervals([][]int{{1,3},{2,6},{8,10},{10,12}}))
+	fmt.Println(subarraySum([]int{1,1,1}, 2))
+	fmt.Println(subarraySum([]int{1,-1,0}, 0))
+	fmt.Println(subarraySum([]int{0,0,0}, 0))
+	fmt.Println(subarraySum([]int{}, 0))
 }
+
+func subarraySum(nums []int, k int) int {
+	presum := make(map[int]int)
+	presum[0] = 1
+	cur, ans := 0, 0
+	for _, num := range nums {
+		cur += num
+		ans += presum[cur - k]
+		presum[cur]++
+	}
+	return ans
+}
+func reserve(
+	ctx context.Context,
+	db *sql.DB,
+	productID int64,
+	quantity int,
+) error {
+	if quantity <= 0 {
+		return errors.New("quantity must be positive")
+	}
+
+	result, err := db.ExecContext(ctx, `
+		UPDATE inventory
+		SET available = available - $1
+		WHERE product_id = $2 and available >= $1
+	`, quantity, productID)
+
+	if err != nil {
+		return fmt.Errorf("update inventory: %w", err)
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read affected: %w", err)
+	}
+
+	if rows == 0 {
+		return errors.New("product not found or insufficient stock")
+	}
+	return nil
+}
+
+/**
+SELECT campaign_id, occurred_at, event_type, cost
+FROM events
+WHERE campaign_id = $1
+AND occurred_at >= $2
+AND occurred_at < $3
+ORDER BY occurred_at DESC, campaign_id DESC
+LIMIT 50
+**/
+
+/**
+Index: (campaign_id, occurred_at) so that we can find filter a specific campaign and range query by occurred_at quicklier
+event_type alone would not help much because we don't filter on any specific event_type in this query
+In case the query returning most of the table, the cost to do sequential scan is smaller than using index, so database chooses to scan the whole table and filter the matching rows.
+**/
+
+/**
+1. 
+- When redis unavailable, all service requests will go to postgresql
+- postgresql will be overwhelming, and will not response to backend services
+- backend services create more connections to database to serve client requests but fails because Postgresql has only 100 application connections for backend services while each of them tries to create 25 connections = 200 connections totally which twice the capacity
+2.
+- connection-pool: 10
+- admission limits: 20
+3.
+during the incident, postgresql's application connections are all used, creating more replicas create more application connections, make them compete each other
+4. 
+- Database Cpu/Mem, by using connection-pool, and admission limits, the number of requests to database will be stable so it won't be overwhelming.
+- Server Cpu/Mem, admission limits drops exceeded limit request immediately, result in stable server cpu/mem  
+- no need to do anything, redis cache will be filled gradually, and service will consume data from redis instead of database
+**/
